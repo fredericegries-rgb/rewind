@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0f1115">
+<title>Rewind Player</title>
+<style>
+  :root { --bg:#0f1115; --fg:#f2f2f2; --mut:#8b93a1; --acc:#e0b04a; --card:#1a1d24; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+  .view { display:none; min-height:100%; padding:max(20px,env(safe-area-inset-top)) 20px max(20px,env(safe-area-inset-bottom));
+    flex-direction:column; align-items:center; justify-content:center; gap:22px; text-align:center; }
+  .view.on { display:flex; }
+  h1 { margin:0; font-size:34px; letter-spacing:.04em; font-weight:700; }
+  p, label, small { color:var(--mut); line-height:1.45; }
+  button { font:inherit; border:0; border-radius:18px; padding:18px 28px; min-width:230px; font-size:20px; font-weight:600;
+    background:var(--acc); color:#1c1608; cursor:pointer; }
+  button.sec { background:var(--card); color:var(--fg); }
+  button.small { min-width:0; padding:10px 16px; font-size:15px; border-radius:12px; }
+  .gear { position:fixed; top:max(14px,env(safe-area-inset-top)); right:14px; min-width:0; padding:10px 14px;
+    font-size:20px; background:transparent; color:var(--mut); }
+  #msg { min-height:24px; color:#ff8a80; max-width:420px; }
+  video { width:100%; max-width:480px; aspect-ratio:1/1; object-fit:cover; border-radius:22px; background:#000; }
+  .frame { position:relative; width:100%; max-width:480px; }
+  .frame::after { content:""; position:absolute; inset:18%; border:3px solid var(--acc); border-radius:18px; opacity:.85; pointer-events:none; }
+  .disc { width:210px; height:210px; border-radius:50%;
+    background:radial-gradient(circle at center,var(--acc) 0 11%,#111 11% 13%,#222 13% 100%),#000;
+    box-shadow:0 0 0 6px #1a1d24,0 10px 40px rgba(0,0,0,.6); }
+  .disc.spin { animation:spin 3s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  input,select { width:100%; max-width:420px; padding:14px; border-radius:12px; border:1px solid #333; background:var(--card);
+    color:var(--fg); font-size:16px; }
+  .box { width:100%; max-width:440px; text-align:left; display:flex; flex-direction:column; gap:10px; }
+  code { background:var(--card); padding:2px 6px; border-radius:6px; word-break:break-all; color:var(--fg); }
+</style>
+</head>
+<body>
+
+<button class="gear" id="gear" aria-label="Einstellungen">⚙︎</button>
+
+<!-- Startseite -->
+<section class="view on" id="v-home">
+  <h1>Rewind</h1>
+  <p id="homeHint">Karte scannen – Musik hören – Jahr raten.</p>
+  <button id="btnScan">Karte scannen</button>
+  <button class="sec" id="btnLogin" style="display:none">Mit Spotify verbinden</button>
+  <div id="msg"></div>
+</section>
+
+<!-- Scanner -->
+<section class="view" id="v-scan">
+  <div class="frame"><video id="video" playsinline muted></video></div>
+  <p>Halte den QR-Code ins Bild</p>
+  <button class="sec" id="btnCancel">Abbrechen</button>
+</section>
+
+<!-- Wiedergabe: bewusst ohne Titel, Komponist*in oder Cover -->
+<section class="view" id="v-play">
+  <div class="disc" id="disc"></div>
+  <p id="playState">Musik läuft …</p>
+  <button id="btnPause">Pause</button>
+  <button class="sec" id="btnNext">Nächste Karte</button>
+  <div id="msg2" style="color:#ff8a80"></div>
+</section>
+
+<!-- Einstellungen -->
+<section class="view" id="v-set">
+  <h1 style="font-size:26px">Einstellungen</h1>
+  <div class="box">
+    <label for="cid">Spotify Client-ID</label>
+    <input id="cid" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="z. B. 3f9a…">
+    <label>Diese Adresse in der Spotify-App unter „Redirect URI“ eintragen:</label>
+    <code id="redir"></code>
+    <button class="small sec" id="btnCopy">Adresse kopieren</button>
+    <label for="dev">Abspielgerät</label>
+    <select id="dev"><option value="">Automatisch (aktives Gerät)</option></select>
+    <button class="small sec" id="btnDevices">Geräte laden</button>
+    <small>Tipp: Wähle einen Lautsprecher oder Computer, dann sieht niemand Titel auf dem Handy-Sperrbildschirm.</small>
+  </div>
+  <button id="btnSave">Speichern</button>
+  <button class="sec small" id="btnLogout">Abmelden</button>
+  <button class="sec small" id="btnBack">Zurück</button>
+  <div id="msg3" style="color:#ff8a80"></div>
+</section>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jsQR/1.4.0/jsQR.min.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const LS = window.localStorage;
+const REDIRECT = location.origin + location.pathname;
+const SCOPES = "user-modify-playback-state user-read-playback-state";
+const AUTH = "https://accounts.spotify.com/authorize";
+const TOKEN = "https://accounts.spotify.com/api/token";
+const API = "https://api.spotify.com/v1";
+
+/* ---------- Hilfsfunktionen ---------- */
+function rand(n) {
+  const cs = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+  const a = new Uint8Array(n); crypto.getRandomValues(a);
+  return Array.from(a, b => cs[b % cs.length]).join("");
+}
+async function sha256b64(s) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return btoa(String.fromCharCode(...new Uint8Array(d))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function trackIdFrom(text) {
+  const m = /track[\/:]([A-Za-z0-9]{22})/.exec(text || "");
+  return m ? m[1] : null;
+}
+function show(id) {
+  document.querySelectorAll(".view").forEach(v => v.classList.remove("on"));
+  $("v-" + id).classList.add("on");
+  $("gear").style.display = (id === "scan") ? "none" : "block";
+}
+function say(text) { $("msg").textContent = text || ""; $("msg2").textContent = text || ""; $("msg3").textContent = text || ""; }
+
+/* ---------- Anmeldung (PKCE, ohne Server) ---------- */
+async function login() {
+  const cid = LS.getItem("rw_cid");
+  if (!cid) { show("set"); say("Bitte zuerst die Client-ID eintragen."); return; }
+  const verifier = rand(64), state = rand(16);
+  LS.setItem("rw_verifier", verifier); LS.setItem("rw_state", state);
+  const p = new URLSearchParams({
+    client_id: cid, response_type: "code", redirect_uri: REDIRECT, scope: SCOPES,
+    code_challenge_method: "S256", code_challenge: await sha256b64(verifier), state
+  });
+  location.href = AUTH + "?" + p;
+}
+function saveToken(j) {
+  LS.setItem("rw_access", j.access_token);
+  if (j.refresh_token) LS.setItem("rw_refresh", j.refresh_token);
+  LS.setItem("rw_exp", String(Date.now() + (j.expires_in - 60) * 1000));
+}
+async function handleCallback() {
+  const q = new URLSearchParams(location.search);
+  if (!q.has("code") && !q.has("error")) return;
+  history.replaceState({}, "", REDIRECT);
+  if (q.get("error")) { say("Anmeldung abgebrochen."); return; }
+  if (q.get("state") !== LS.getItem("rw_state")) { say("Anmeldung ungültig – bitte erneut versuchen."); return; }
+  try {
+    const r = await fetch(TOKEN, {
+      method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: LS.getItem("rw_cid"), grant_type: "authorization_code", code: q.get("code"),
+        redirect_uri: REDIRECT, code_verifier: LS.getItem("rw_verifier")
+      })
+    });
+    const j = await r.json();
+    if (j.access_token) saveToken(j); else say("Anmeldung fehlgeschlagen: " + (j.error_description || j.error || "unbekannt"));
+  } catch (e) { say("Keine Verbindung zu Spotify."); }
+}
+async function refresh() {
+  const rt = LS.getItem("rw_refresh");
+  if (!rt) throw new Error("login");
+  const r = await fetch(TOKEN, {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: LS.getItem("rw_cid"), grant_type: "refresh_token", refresh_token: rt })
+  });
+  const j = await r.json();
+  if (!j.access_token) throw new Error("login");
+  saveToken(j);
+}
+async function api(method, path, body) {
+  if (!LS.getItem("rw_access")) throw new Error("login");
+  if (Date.now() > Number(LS.getItem("rw_exp") || 0)) await refresh();
+  const go = () => fetch(API + path, {
+    method, headers: { Authorization: "Bearer " + LS.getItem("rw_access"), ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  let r = await go();
+  if (r.status === 401) { await refresh(); r = await go(); }
+  return r;
+}
+const loggedIn = () => !!LS.getItem("rw_refresh") || !!LS.getItem("rw_access");
+
+/* ---------- Wiedergabe (nur Track-ID, keine Metadaten werden abgefragt) ---------- */
+async function playTrack(id) {
+  const body = { uris: ["spotify:track:" + id], position_ms: 0 };
+  const dev = LS.getItem("rw_dev") || "";
+  let r = await api("PUT", "/me/player/play" + (dev ? "?device_id=" + encodeURIComponent(dev) : ""), body);
+  if (r.status === 404) {                    // kein aktives Gerät -> erstes verfügbares nehmen
+    const d = await api("GET", "/me/player/devices");
+    const list = (await d.json()).devices || [];
+    const target = list.find(x => x.is_active) || list[0];
+    if (!target) throw new Error("nodevice");
+    r = await api("PUT", "/me/player/play?device_id=" + target.id, body);
+  }
+  if (r.status === 403) throw new Error("premium");
+  if (r.status < 200 || r.status > 299) throw new Error("http" + r.status);
+}
+let paused = false, wake = null;
+async function pauseResume() {
+  try {
+    if (!paused) { await api("PUT", "/me/player/pause"); paused = true; $("btnPause").textContent = "Weiter"; $("playState").textContent = "Pausiert"; $("disc").classList.remove("spin"); }
+    else { await api("PUT", "/me/player/play"); paused = false; $("btnPause").textContent = "Pause"; $("playState").textContent = "Musik läuft …"; $("disc").classList.add("spin"); }
+  } catch (e) { say("Das hat nicht geklappt – ist Spotify noch aktiv?"); }
+}
+function explain(e) {
+  switch (e.message) {
+    case "login": return "Bitte erneut mit Spotify verbinden.";
+    case "nodevice": return "Kein Spotify-Gerät gefunden. Öffne kurz die Spotify-App, starte irgendein Lied und pausiere es. Dann erneut scannen.";
+    case "premium": return "Für das Abspielen per App braucht Spotify ein Premium-Konto.";
+    default: return "Abspielen nicht möglich (" + e.message + ").";
+  }
+}
+async function onCode(id) {
+  say(""); show("play"); paused = false;
+  $("btnPause").textContent = "Pause"; $("playState").textContent = "Musik läuft …"; $("disc").classList.add("spin");
+  try { if (navigator.wakeLock) wake = await navigator.wakeLock.request("screen"); } catch (_) {}
+  try { await playTrack(id); }
+  catch (e) {
+    show("home"); say(explain(e));
+    if (e.message === "login") { LS.removeItem("rw_access"); LS.removeItem("rw_refresh"); refreshHome(); }
+  }
+}
+
+/* ---------- QR-Scanner ---------- */
+let stream = null, scanning = false;
+async function startScan() {
+  say("");
+  if (!loggedIn()) { say("Bitte zuerst mit Spotify verbinden."); return; }
+  if (typeof jsQR === "undefined") { say("Scanner konnte nicht geladen werden (Internetverbindung?)."); return; }
+  if (!paused && $("v-play").classList.contains("on")) { api("PUT", "/me/player/pause").catch(() => {}); }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+  } catch (e) { say("Kein Zugriff auf die Kamera. Bitte in den Browser-Einstellungen erlauben."); show("home"); return; }
+  const v = $("video"); v.srcObject = stream; await v.play();
+  show("scan"); scanning = true; loop();
+}
+function stopScan() {
+  scanning = false;
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  if (wake) { try { wake.release(); } catch (_) {} wake = null; }
+}
+const cv = document.createElement("canvas"), cx = cv.getContext("2d", { willReadFrequently: true });
+function loop() {
+  if (!scanning) return;
+  const v = $("video");
+  if (v.readyState >= 2 && v.videoWidth) {
+    const s = Math.min(1, 640 / v.videoWidth);
+    cv.width = Math.round(v.videoWidth * s); cv.height = Math.round(v.videoHeight * s);
+    cx.drawImage(v, 0, 0, cv.width, cv.height);
+    const img = cx.getImageData(0, 0, cv.width, cv.height);
+    const res = jsQR(img.data, cv.width, cv.height, { inversionAttempts: "attemptBoth" });
+    if (res) {
+      const id = trackIdFrom(res.data);
+      if (id) { stopScan(); onCode(id); return; }
+    }
+  }
+  setTimeout(() => requestAnimationFrame(loop), 120);
+}
+
+/* ---------- Einstellungen ---------- */
+async function loadDevices() {
+  say("");
+  try {
+    const r = await api("GET", "/me/player/devices");
+    const list = (await r.json()).devices || [];
+    const sel = $("dev"), cur = LS.getItem("rw_dev") || "";
+    sel.innerHTML = '<option value="">Automatisch (aktives Gerät)</option>';
+    list.forEach(d => { const o = document.createElement("option"); o.value = d.id; o.textContent = d.name + (d.is_active ? " (aktiv)" : ""); sel.appendChild(o); });
+    sel.value = cur;
+    if (!list.length) say("Kein Gerät gefunden. Spotify-App öffnen und kurz ein Lied starten.");
+  } catch (e) { say("Geräte konnten nicht geladen werden – erst mit Spotify verbinden."); }
+}
+function refreshHome() {
+  const ok = loggedIn();
+  $("btnLogin").style.display = ok ? "none" : "block";
+  $("btnScan").style.display = ok ? "block" : "none";
+  $("homeHint").textContent = ok ? "Karte scannen – Musik hören – Jahr raten." : "Verbinde die App einmal mit deinem Spotify-Konto.";
+}
+
+/* ---------- Start ---------- */
+$("gear").onclick = () => { $("cid").value = LS.getItem("rw_cid") || ""; $("redir").textContent = REDIRECT; say(""); show("set"); };
+$("btnBack").onclick = () => { say(""); refreshHome(); show("home"); };
+$("btnSave").onclick = () => {
+  LS.setItem("rw_cid", $("cid").value.trim()); LS.setItem("rw_dev", $("dev").value);
+  say(""); refreshHome(); show("home");
+};
+$("btnCopy").onclick = () => { navigator.clipboard && navigator.clipboard.writeText(REDIRECT); say(""); };
+$("btnDevices").onclick = loadDevices;
+$("btnLogout").onclick = () => { ["rw_access", "rw_refresh", "rw_exp"].forEach(k => LS.removeItem(k)); refreshHome(); show("home"); };
+$("btnLogin").onclick = () => { LS.setItem("rw_cid", ($("cid").value || LS.getItem("rw_cid") || "").trim()); login(); };
+$("btnScan").onclick = startScan;
+$("btnCancel").onclick = () => { stopScan(); refreshHome(); show("home"); };
+$("btnPause").onclick = pauseResume;
+$("btnNext").onclick = startScan;
+
+(async function init() {
+  await handleCallback();
+  refreshHome();
+  if (!LS.getItem("rw_cid")) { $("cid").value = ""; $("redir").textContent = REDIRECT; show("set"); }
+})();
+
+if (typeof module !== "undefined") module.exports = { trackIdFrom, sha256b64, rand };
+</script>
+</body>
+</html>
