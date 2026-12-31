@@ -7,6 +7,9 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#0f1115">
 <title>Rewind Player</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
 <style>
   :root { --bg:#0f1115; --fg:#f2f2f2; --mut:#8b93a1; --acc:#e0b04a; --card:#1a1d24; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -10400,6 +10403,7 @@ $("btnNext").onclick = startScan;
   if (!LS.getItem("rw_cid")) { $("cid").value = ""; $("redir").textContent = REDIRECT; show("set"); }
 })();
 
+if ("serviceWorker" in navigator) { window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {})); }
 if (typeof module !== "undefined") module.exports = { trackIdFrom, sha256b64, rand };
 </script>
 </body>
